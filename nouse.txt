@@ -1,0 +1,185 @@
+import express from "express";
+import cors from "cors";
+import fetch from "node-fetch"; // if Node >= 18, you can remove this and use global fetch
+import dotenv from "dotenv";
+import { fileURLToPath } from "url";
+import path from "path";
+
+dotenv.config();
+
+const app = express();
+
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+app.use(cors());
+app.use(express.json());
+
+// --- Your existing API routes (journal, chat, moodcheck, etc.) ---
+// app.post("/api/chat", ...)
+
+
+// --- Serve React build files ---
+app.use(express.static(path.join(__dirname, "dist")));
+
+app.get("*", (req, res) => {
+  res.sendFile(path.join(__dirname, "dist", "index.html"));
+});
+
+
+// --- CORS: allow your Vite dev origins ---
+app.use(cors({
+  origin: ["http://localhost:5173", "http://localhost:5174"],
+  methods: ["POST", "GET", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"]
+}));
+
+app.use(express.json());
+
+// Optional health check to quickly verify server is reachable
+app.get("/api/health", (req, res) => {
+  res.json({
+    ok: true,
+    openrouterKeyLoaded: !!process.env.OPENROUTER_API_KEY,
+  });
+});
+
+// Journaling endpoint (accepts { journalEntry, prompt } OR { entry })
+app.post("/api/journal", async (req, res) => {
+  try {
+    const { journalEntry, prompt, entry } = req.body;
+    const text = journalEntry || entry; // accept either payload style
+
+    if (!text) {
+      return res.status(400).json({ error: "Missing 'journalEntry' (or 'entry') in body" });
+    }
+
+    if (!process.env.OPENROUTER_API_KEY) {
+      console.warn("OPENROUTER_API_KEY missing — returning fallback");
+      return res.json({
+        aiResponse:
+          "Thanks for sharing! Your reflection matters. Take a deep breath—small steps count. 🌿",
+      });
+    }
+
+    // Call OpenRouter
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        // Optional but recommended by OpenRouter:
+        "HTTP-Referer": "http://localhost:5000",       // your app/site
+        "X-Title": "De-Stress Toolkit - Journaling",   // your app name
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-20b", // <- your chosen model
+        messages: [
+          { role: "system", content: "You are a supportive journaling assistant. Keep it short, warm, and positive." },
+          { role: "user", content: `Journal prompt: "${prompt || "N/A"}"\nEntry: "${text}"\nPlease reply with a brief, encouraging reflection.` }
+        ],
+        max_tokens: 180,
+      }),
+    });
+
+    const data = await response.json();
+    console.log("OpenRouter response:", JSON.stringify(data, null, 2));
+
+    if (data.error) {
+      // Bubble up the actual OpenRouter error to help debugging
+      console.error("OpenRouter error:", data.error);
+      return res.status(502).json({ error: data.error.message || "OpenRouter error" });
+    }
+
+    const aiText = data?.choices?.[0]?.message?.content?.trim();
+    if (!aiText) {
+      // Fallback so the frontend never breaks
+      console.warn("No choices/message returned — sending fallback text");
+      return res.json({
+        aiResponse:
+          "Thank you for reflecting. You’re doing your best—be gentle with yourself and keep going. 💪",
+      });
+    }
+
+    // ✅ Match what the frontend expects:
+    return res.json({ aiResponse: aiText });
+  } catch (err) {
+    console.error("Server error:", err);
+    return res.status(500).json({
+      error: "Server error",
+      aiResponse:
+        "Oops, something went wrong. Take a deep breath and try again in a moment. 🌟",
+    });
+  }
+});
+
+
+
+
+// -------------------- MOODCHECK --------------------
+// -------------------- MOODCHECK --------------------
+app.post("/api/moodcheck", async (req, res) => {
+  try {
+    const { mood } = req.body;
+
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-20b",
+        messages: [
+          { role: "system", content: "You are a supportive mood check assistant." },
+          { role: "user", content: `My current mood is: ${mood}` },
+        ],
+      }),
+    });
+
+    const data = await response.json();
+    res.json({ reply: data.choices?.[0]?.message?.content || "No response." });
+  } catch (err) {
+    res.status(500).json({ error: "MoodCheck AI failed." });
+  }
+});
+
+
+// -------------------- CHABUDDY --------------------
+app.post("/api/chat", async (req, res) => {
+  try {
+    const { message } = req.body;
+
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-20b",
+        messages: [
+          { role: "system", content: "You are an AI study buddy that provides helpful, supportive responses to students." },
+          { role: "user", content: message },
+        ],
+      }),
+    });
+
+    const data = await response.json();
+    const aiMessage = data?.choices?.[0]?.message?.content || "Sorry, no response from AI";
+    res.json({ response: aiMessage });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
+
+
+
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => {
+  console.log(`✅ Server running on http://localhost:${PORT}`);
+  console.log(`🔐 OPENROUTER_API_KEY loaded: ${process.env.OPENROUTER_API_KEY ? "yes" : "no"}`);
+});
